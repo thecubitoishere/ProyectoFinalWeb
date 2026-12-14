@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Control de Asociación</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0;background:#f4f6f8;color:#1c2733}header{background:#14466b;color:#fff;padding:12px 20px}
+main{max-width:1000px;margin:auto;padding:16px}nav button{margin:0 4px 8px 0}section,form{background:#fff;padding:14px;border-radius:8px;margin-bottom:12px}
+input,select,button{padding:8px;margin:3px;border:1px solid #bcc7d1;border-radius:5px}button{background:#14466b;color:#fff;cursor:pointer}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:14px}td,th{border-bottom:1px solid #e1e6eb;padding:6px;text-align:left}
+.kpi{display:inline-block;margin-right:28px}.kpi b{display:block;font-size:22px}
+@media print{header,nav,form,.noprint{display:none}body{background:#fff}}
+</style></head><body><header id="top">Control de Asociación</header><main><nav id="nav"></nav><div id="app"></div></main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const $$ = v => Number(v).toLocaleString('es-MX', { style: 'currency', currency: 'MXN' });
+const hoy = new Date().toLocaleDateString('en-CA');
+let S = JSON.parse(sessionStorage.getItem('s') || 'null'), members = [];
+
+async function api(url, body, method) {
+  const r = await fetch('/api/' + url, { method: method || (body ? 'POST' : 'GET'), body: body && JSON.stringify(body),
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + S?.token } });
+  const d = await r.json();
+  if (!r.ok) { if (r.status === 401 && S) logout(); throw Error(d.error); }
+  return d;
+}
+const table = (heads, rows) => `<div class="scroll"><table><tr>${heads.map(h => `<th>${h}</th>`).join('')}</tr>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('') || '<tr><td>Sin registros</td></tr>'}</table></div>`;
+const kpis = o => `<section>${Object.entries(o).map(([k, v]) => `<span class="kpi">${k}<b>${$$(v)}</b></span>`).join('')}</section>`;
+const field = (n, label, type = 'text', extra = '') => `<label>${label} <input name="${n}" type="${type}" ${extra}></label>`;
+const amount = (n, label) => field(n, label, 'number', 'step="0.01" min="0.01" required');
+const options = () => members.map(m => `<option value="${m.id_usuario}">${esc(m.nombre_completo)}</option>`).join('');
+function onSubmit(id, fn) {
+  $('#' + id).onsubmit = async e => {
+    e.preventDefault(); const btn = e.submitter; btn.disabled = true;
+    try { await fn(Object.fromEntries(new FormData(e.target))); } catch (x) { alert(x.message); }
+    btn.disabled = false;
+  };
+}
+function logout() { sessionStorage.clear(); S = null; start(); }
+
+async function cuenta(id, target) {
+  const d = await api(`miembros/${id}/estado-cuenta`);
+  target.innerHTML = kpis({ 'Saldo pendiente': d.saldo }) +
+    '<section><h3>Cargos</h3>' + table(['Concepto', 'Tipo', 'Vence', 'Total', 'Pagado', 'Saldo', 'Estatus'],
+      d.cargos.map(c => [esc(c.concepto), c.tipo_cargo, c.fecha_vencimiento || '-', $$(c.monto_total), $$(c.monto_pagado), $$(c.saldo_pendiente), c.estatus])) +
+    '</section><section><h3>Parcialidades</h3>' + table(['Recibo', 'Fecha', 'Concepto', 'Monto', 'Método', 'Referencia'],
+      d.abonos.map(a => [a.id_pago, a.fecha_pago, esc(a.concepto), $$(a.monto_abonado), a.metodo_pago, esc(a.referencia)])) + '</section>';
+}
+
+const views = {
+  async Tablero(el) {
+    const t = await api('tablero');
+    el.innerHTML = kpis({ Recaudado: t.recaudado, Gastado: t.gastado, 'Saldo disponible': t.disponible, 'Por cobrar': t.por_cobrar });
+  },
+  async Miembros(el) {
+    el.innerHTML = `<form id="f">${field('numero_socio', 'No. socio', 'text', 'required')}${field('nombre_completo', 'Nombre', 'text', 'required')}${field('correo', 'Correo', 'email', 'required')}${field('password', 'Contraseña', 'password', 'required minlength="8"')}${amount('cuota_mensual_base', 'Cuota')}<button>Agregar</button></form>
+      <section>${table(['Socio', 'Nombre', 'Cuota', 'Adeudo', 'Activo', ''], members.map(m => [esc(m.numero_socio), esc(m.nombre_completo), $$(m.cuota_mensual_base), $$(m.adeudo), m.activo ? 'Sí' : 'No',
+        `<button data-a="ver" data-id="${m.id_usuario}">Estado de cuenta</button><button data-a="cuota" data-id="${m.id_usuario}">Cambiar cuota</button><button data-a="act" data-id="${m.id_usuario}">${m.activo ? 'Baja' : 'Alta'}</button>`]))}</section><div id="det"></div>`;
+    onSubmit('f', async d => { await api('miembros', d); show('Miembros'); });
+    el.querySelectorAll('[data-a]').forEach(b => b.onclick = async () => {
+      const m = members.find(x => x.id_usuario == b.dataset.id);
+      try {
+        if (b.dataset.a === 'ver') return await cuenta(m.id_usuario, $('#det'));
+        const cambio = b.dataset.a === 'act' ? { activo: !m.activo } : { cuota_mensual_base: prompt('Nueva cuota', m.cuota_mensual_base) };
+        if (cambio.cuota_mensual_base === null) return;
+        await api('miembros/' + m.id_usuario, cambio, 'PATCH'); show('Miembros');
+      } catch (x) { alert(x.message); }
+    });
+  },
+  async Cargos(el) {
+    el.innerHTML = `<form id="m"><h3>Cuota mensual a miembros activos</h3>${field('mes', 'Mes', 'number', 'min="1" max="12" required')}${field('anio', 'Año', 'number', `value="${hoy.slice(0, 4)}" required`)}${field('fecha_vencimiento', 'Vence', 'date')}<button>Generar</button></form>
+      <form id="x"><h3>Cargo extraordinario</h3><select name="id_usuario"><option value="">Todo el padrón activo</option>${options()}</select>${field('concepto', 'Concepto', 'text', 'required')}${amount('monto', 'Monto')}${field('fecha_emision', 'Emisión', 'date', `value="${hoy}" required`)}${field('fecha_vencimiento', 'Vence', 'date')}<button>Emitir</button></form>`;
+    for (const [id, url] of [['m', 'cargos/mensuales'], ['x', 'cargos/extraordinarios']])
+      onSubmit(id, async d => alert((await api(url, d)).creados + ' cargo(s) creados'));
+  },
+  async Pagos(el) {
+    el.innerHTML = `<section><select id="who"><option value="">Selecciona un miembro</option>${options()}</select></section><div id="det"></div>`;
+    $('#who').onchange = async e => {
+      const id = e.target.value; if (!id) return $('#det').innerHTML = '';
+      const { cargos } = await api(`miembros/${id}/estado-cuenta`);
+      $('#det').innerHTML = `<form id="p">${table(['Cargo', 'Saldo', 'Abono'], cargos.filter(c => c.saldo_pendiente > 0).map(c =>
+        [esc(c.concepto), $$(c.saldo_pendiente), `<input type="number" step="0.01" min="0.01" max="${c.saldo_pendiente}" name="c${c.id_cargo}">`]))}
+        <select name="metodo_pago"><option>EFECTIVO</option><option>TRANSFERENCIA</option><option>TARJETA</option></select>${field('referencia', 'Referencia', 'text', 'maxlength="80"')}<button>Registrar pago</button></form>`;
+      onSubmit('p', async d => {
+        const abonos = Object.entries(d).filter(([k, v]) => /^c\d+$/.test(k) && v).map(([k, v]) => ({ id_cargo: k.slice(1), monto: v }));
+        const r = await api('pagos', { id_usuario: id, metodo_pago: d.metodo_pago, referencia: d.referencia, abonos });
+        alert('Recibo #' + r.id_pago); show('Pagos');
+      });
+    };
+  },
+  async Egresos(el) {
+    const list = await api('egresos');
+    el.innerHTML = `<form id="f">${field('concepto', 'Concepto', 'text', 'required')}${field('categoria', 'Categoría', 'text', 'required')}${amount('monto', 'Monto')}${field('fecha', 'Fecha', 'date', `value="${hoy}" required`)}${field('comprobante_ref', 'Folio/comprobante', 'text', 'required')}<button>Registrar</button></form>
+      <section>${table(['Fecha', 'Concepto', 'Categoría', 'Comprobante', 'Monto'], list.map(e => [e.fecha_egreso, esc(e.concepto), esc(e.categoria), esc(e.comprobante_ref), $$(e.monto)]))}</section>`;
+    onSubmit('f', async d => { await api('egresos', d); show('Egresos'); });
+  },
+  async 'Corte de caja'(el) {
+    el.innerHTML = `<form id="f">${field('inicio', 'Fecha inicio', 'date', 'required')}${field('fin', 'Fecha fin', 'date', `value="${hoy}" required`)}<button>Consultar</button></form><div id="det"></div>`;
+    onSubmit('f', async p => {
+      const d = await api('corte?' + new URLSearchParams(p));
+      $('#det').innerHTML = `<h2>Corte del ${d.inicio} al ${d.fin}</h2>` + kpis({ 'Saldo inicial': d.saldo_inicial, Ingresos: d.total_ingresos, Egresos: d.total_egresos, 'Flujo neto': d.flujo_neto, 'Saldo final': d.saldo_final }) +
+        '<section><h3>Ingresos</h3>' + table(['Fecha', 'Miembro', 'Concepto', 'Método', 'Monto'], d.ingresos.map(i => [i.fecha_pago, esc(i.miembro), esc(i.concepto), i.metodo_pago, $$(i.monto)])) +
+        '</section><section><h3>Egresos</h3>' + table(['Fecha', 'Concepto', 'Categoría', 'Comprobante', 'Monto'], d.egresos.map(e => [e.fecha_egreso, esc(e.concepto), esc(e.categoria), esc(e.comprobante_ref), $$(e.monto)])) +
+        '</section><div class="noprint"><button id="csv">Exportar CSV (Excel)</button><button onclick="print()">Imprimir / PDF</button></div>';
+      $('#csv').onclick = async () => {
+        const r = await fetch('/api/corte?csv=1&' + new URLSearchParams(p), { headers: { Authorization: 'Bearer ' + S.token } });
+        if (!r.ok) return alert('No se pudo exportar');
+        const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob()); a.download = `corte_${p.inicio}_${p.fin}.csv`; a.click();
+      };
+    });
+  }
+};
+
+async function show(name) {
+  try {
+    if (['Miembros', 'Cargos', 'Pagos'].includes(name)) members = await api('miembros');
+    await views[name]($('#app'));
+  } catch (x) { alert(x.message); }
+}
+function start() {
+  $('#nav').innerHTML = '';
+  if (!S) {
+    $('#app').innerHTML = `<form id="l"><h2>Iniciar sesión</h2>${field('correo', 'Correo', 'email', 'required')}${field('password', 'Contraseña', 'password', 'required')}<button>Entrar</button></form>`;
+    return onSubmit('l', async d => { S = await api('login', d); sessionStorage.setItem('s', JSON.stringify(S)); start(); });
+  }
+  const admin = S.rol === 'ADMIN';
+  $('#nav').innerHTML = (admin ? Object.keys(views).map(v => `<button>${v}</button>`).join('') : '') + '<button id="out">Salir</button>';
+  $('#nav').querySelectorAll('button:not(#out)').forEach(b => b.onclick = () => show(b.textContent));
+  $('#out').onclick = logout;
+  $('#app').innerHTML = '';
+  if (admin) show('Tablero'); else cuenta(S.id, $('#app')).catch(x => alert(x.message));
+}
+start();
+</script></body></html>
